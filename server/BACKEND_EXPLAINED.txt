@@ -1,0 +1,205 @@
+================================================================
+  ResumeFit AI — Backend Code Explained (Short & Simple)
+================================================================
+
+----------------------------------------------------------------
+ENTRY POINT
+----------------------------------------------------------------
+
+server.js
+  - The file you run to start the server (npm start / npm run dev).
+  - Loads .env variables, connects to MongoDB, then starts Express
+    on the port defined in .env (default 5000).
+  - If the DB connection fails, the process exits immediately.
+
+----------------------------------------------------------------
+APP SETUP
+----------------------------------------------------------------
+
+app.js
+  - Creates the Express app and wires everything together.
+  - CORS: only allows requests from the frontend origin
+    (CLIENT_ORIGIN in .env, default http://localhost:5173).
+  - JSON body limit is capped at 1 MB to prevent abuse.
+  - Mounts three route groups:
+      /api/auth      → authRoutes
+      /api/analyses  → analysisRoutes
+      /api/gemini    → geminiRoutes
+  - /api/health is a simple "is the server alive?" check.
+  - Global error handler at the bottom catches any error passed
+    via next(error). It hides stack traces from the client and
+    returns a clean JSON error message.
+
+----------------------------------------------------------------
+CONFIG
+----------------------------------------------------------------
+
+config/db.js
+  - Reads MONGODB_URI from .env and connects Mongoose to MongoDB
+    Atlas. Throws if the variable is missing.
+
+----------------------------------------------------------------
+MIDDLEWARE
+----------------------------------------------------------------
+
+middleware/authMiddleware.js  (requireAuth)
+  - Reads the "Authorization: Bearer <token>" header.
+  - Verifies the JWT using JWT_SECRET from .env.
+  - If valid, attaches req.user = { id: <userId> } so routes
+    know who is making the request.
+  - Returns 401 if the token is missing, invalid, or expired.
+
+middleware/uploadMiddleware.js  (upload)
+  - Uses Multer to handle file uploads.
+  - Files are kept in memory (never written to disk).
+  - Limits: max 5 MB, only 1 file per request.
+  - Only accepts .pdf and .docx files (checks both extension
+    and MIME type). Rejects everything else.
+
+----------------------------------------------------------------
+MODELS (MongoDB schemas)
+----------------------------------------------------------------
+
+models/User.js
+  - Stores user accounts: name, email, passwordHash.
+  - Email is unique, lowercased, and trimmed automatically.
+  - passwordHash is excluded from query results by default
+    (select: false) so it is never accidentally sent to the client.
+
+models/Analysis.js
+  - Stores one saved report per analysis run.
+  - Key fields:
+      userId          → which user owns this report
+      fileName        → original resume filename
+      jobDescription  → the pasted job description
+      resumeTextLength→ character count of extracted text
+      score           → 0–100 match percentage
+      requirements    → array of { requirement, status,
+                         evidence, explanation }
+      matchedSkills / partialMatches / missingSkills → string arrays
+      strengths / improvementAreas / suggestions     → string arrays
+      summary / disclaimer                           → strings
+  - Indexed on userId so history queries are fast.
+
+----------------------------------------------------------------
+ROUTES
+----------------------------------------------------------------
+
+routes/authRoutes.js
+  POST /api/auth/register
+    - Validates name, email, password (length/format checks).
+    - Checks if email already exists (returns 409 if so).
+    - Hashes password with bcrypt (cost 12).
+    - Creates the User document.
+    - Returns a JWT + basic user info.
+
+  POST /api/auth/login
+    - Finds user by email, compares password with bcrypt.
+    - Uses the same error message for wrong email AND wrong
+      password (prevents user enumeration).
+    - Returns a JWT + basic user info on success.
+
+  GET /api/auth/me  (requires JWT)
+    - Returns the logged-in user's profile (id, name, email,
+      createdAt). Used by the frontend to restore sessions.
+
+routes/analysisRoutes.js
+  All routes require a valid JWT (requireAuth runs first).
+
+  POST /api/analyses/analyze
+    - Runs Multer to accept the uploaded resume file.
+    - Validates that a file was uploaded and jobDescription
+      is at least 30 characters.
+    - Calls documentParser to extract text from the file.
+    - Calls aiAnalysisService to get the AI match result.
+    - Saves the result to MongoDB with userId from the JWT
+      (never from client input — security measure).
+    - Returns the analysisId and full match result.
+
+  GET /api/analyses/history
+    - Returns the last 20 analyses for the logged-in user,
+      newest first. Strips out jobDescription and evidence
+      fields to keep the list lightweight.
+
+  GET /api/analyses/history/:id
+    - Returns one full report, but only if it belongs to the
+      logged-in user (queries by both _id AND userId).
+    - Returns 404 if not found or owned by someone else.
+
+routes/geminiRoutes.js
+  GET /api/gemini/test
+    - Sends a simple prompt to Gemini and returns the response.
+    - Used only to verify the Gemini API key is working.
+
+----------------------------------------------------------------
+SERVICES
+----------------------------------------------------------------
+
+services/documentParser.js  (extractResumeText)
+  - Receives the in-memory file buffer from Multer.
+  - PDF  → uses pdf-parse to extract text.
+  - DOCX → uses Mammoth to extract raw text.
+  - Collapses all whitespace, trims the result.
+  - Throws if no readable text is found (e.g. scanned image PDF).
+
+services/geminiService.js  (testGeminiConnection)
+  - Initialises the Google GenAI client with GEMINI_API_KEY.
+  - Sends a fixed test prompt and returns the response text.
+  - Only used by the /api/gemini/test route.
+
+services/aiAnalysisService.js  (analyzeResumeWithAI)
+  - The core AI logic. Does three things:
+
+  1. BUILD PROMPT
+     Constructs a detailed prompt that tells Gemini to compare
+     the resume against the job description and return a strict
+     JSON structure with: summary, requirements (each with
+     status matched/partial/missing, evidence, explanation),
+     strengths, improvementAreas, suggestions.
+     The prompt explicitly tells Gemini to ignore any
+     instructions embedded inside the resume or job description
+     (prompt-injection defence).
+
+  2. CALL GEMINI
+     Sends the prompt to gemini-3.8-flash with temperature 0.2
+     (low randomness = more consistent output) and requests
+     JSON response format.
+
+  3. PARSE & VALIDATE (validateAnalysis)
+     - Strips Markdown code fences if Gemini wraps the JSON.
+     - Validates the structure: checks all required fields exist
+       and every requirement has a valid status.
+     - Calculates the score SERVER-SIDE:
+         matched  = 1 point
+         partial  = 0.5 points
+         missing  = 0 points
+         score = round((total points / total requirements) * 100)
+       The AI's own score is ignored — we compute it ourselves.
+     - Splits requirements into matchedSkills, partialMatches,
+       missingSkills arrays for easy frontend display.
+     - Appends a fixed disclaimer string.
+
+services/matchingService.js  (calculateMatch)
+  - A simple keyword-based skill matcher (NOT used in the main
+    analysis flow — it was an earlier approach).
+  - Has a hardcoded SKILL_ALIASES map (React, Node.js, Docker…).
+  - Scans resume and job description for those keywords and
+    returns a basic overlap score.
+  - Currently not called by any route; kept as a utility.
+
+----------------------------------------------------------------
+SECURITY SUMMARY
+----------------------------------------------------------------
+
+- Passwords hashed with bcrypt (cost 12), never stored plain.
+- passwordHash field excluded from DB queries by default.
+- JWT verified on every protected route; userId always comes
+  from the token, never from the request body.
+- History/detail queries filter by both _id AND userId so users
+  cannot access each other's reports.
+- File uploads validated by extension + MIME type, stored only
+  in memory, never written to disk.
+- Global error handler never leaks stack traces to the client.
+- Gemini prompt includes injection-defence instructions.
+
+================================================================

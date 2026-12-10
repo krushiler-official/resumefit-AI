@@ -1,0 +1,34 @@
+@baseUrl = http://localhost:5000
+
+### 1. Register
+POST {{baseUrl}}/api/auth/register
+Content-Type: application/json
+
+{
+  "name": "Test User",
+  "email": "test1@example.com",
+  "password": "TestPass123!"
+}
+
+### 2. Login — copy the token from the response into @token below
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "test1@example.com",
+  "password": "TestPass123!"
+}
+
+### Paste the token value here (no quotes)
+@token = PASTE_TOKEN_HERE
+
+### 3. Get current user
+GET {{baseUrl}}/api/auth/me
+Authorization: Bearer {{token}}
+
+### 4. Missing token — expect 401
+GET {{baseUrl}}/api/auth/me
+
+### 5. Malformed token — expect 401
+GET {{baseUrl}}/api/auth/me
+Authorization: Bearer this.is.not.a.valid.jwt

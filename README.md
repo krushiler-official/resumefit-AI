@@ -165,3 +165,4 @@ cd client && npm run build   # outputs to client/dist/
 ```
 
 Serve `client/dist/` with any static host (Vercel, Netlify, S3+CloudFront). Point `VITE_API_URL` to your deployed backend URL.
+For Netlify, `client/public/_redirects` provides the SPA fallback so direct routes and page refreshes serve `index.html`.

@@ -143,6 +143,21 @@ On any saved report detail page, click **Download PDF Report**. The PDF is gener
 
 ---
 
+## Deploy the backend to Render
+
+The root `render.yaml` configures the Express API as a Render web service. In Render, create a **Blueprint** from this repository and provide these environment variables when prompted:
+
+- `MONGODB_URI` — your MongoDB Atlas connection string
+- `JWT_SECRET` — a long, random secret
+- `GEMINI_API_KEY` — your Google Gemini API key
+- `CLIENT_ORIGIN` — the exact URL of your deployed frontend, such as `https://your-site.netlify.app`
+
+Keep these values in Render's environment settings; do not commit them or put backend secrets in the frontend. Render provides `PORT` automatically. Ensure your MongoDB Atlas network access rules allow connections from the Render service.
+
+After deployment, verify `https://<your-render-service>.onrender.com/api/health` returns a healthy response. Set the frontend's `VITE_API_URL` to `https://<your-render-service>.onrender.com/api` and redeploy the frontend.
+
+---
+
 ## Build for Production
 
 ```bash
